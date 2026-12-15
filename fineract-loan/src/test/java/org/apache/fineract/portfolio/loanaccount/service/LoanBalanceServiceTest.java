@@ -21,6 +21,8 @@ package org.apache.fineract.portfolio.loanaccount.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
@@ -28,13 +30,18 @@ import java.math.MathContext;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import org.apache.fineract.infrastructure.core.persistence.FlushModeHandler;
 import org.apache.fineract.organisation.monetary.domain.MonetaryCurrency;
 import org.apache.fineract.organisation.monetary.domain.Money;
 import org.apache.fineract.organisation.monetary.domain.MoneyHelper;
 import org.apache.fineract.portfolio.loanaccount.domain.Loan;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanCharge;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanDisbursementDetails;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanRepaymentScheduleInstallment;
+import org.apache.fineract.portfolio.loanaccount.domain.LoanSummary;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanTransaction;
+import org.apache.fineract.portfolio.loanproduct.domain.LoanProductRelatedDetail;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -179,6 +186,41 @@ class LoanBalanceServiceTest {
         Money[] income = service.retrieveIncomeForOverlappingPeriod(loan, LocalDate.of(2026, 1, 6));
 
         assertThat(income[0].getAmount()).isEqualByComparingTo("0.30");
+    }
+
+    @Test
+    void updateLoanToLastDisbursalStateKeepsOverdueChargesPaidOrDueBeforeUndoneTranche() {
+        LocalDate trancheDate = LocalDate.of(2026, 2, 15);
+        LoanCharge unpaidBeforeTranche = overdueCharge(LocalDate.of(2026, 2, 10), false);
+        LoanCharge paidOnOrAfterTranche = overdueCharge(LocalDate.of(2026, 2, 17), true);
+        LoanCharge unpaidOnOrAfterTranche = overdueCharge(LocalDate.of(2026, 2, 17), false);
+
+        Loan loan = mock(Loan.class);
+        LoanProductRelatedDetail scheduleDetail = mock(LoanProductRelatedDetail.class);
+        LoanDisbursementDetails disbursementDetail = mock(LoanDisbursementDetails.class);
+        when(loan.getCurrency()).thenReturn(USD);
+        when(loan.getActiveCharges()).thenReturn(Set.of(unpaidBeforeTranche, paidOnOrAfterTranche, unpaidOnOrAfterTranche));
+        when(loan.getLoanRepaymentScheduleDetail()).thenReturn(scheduleDetail);
+        when(loan.getDisbursedAmount()).thenReturn(new BigDecimal("2000"));
+        when(loan.getSummary()).thenReturn(mock(LoanSummary.class));
+        when(loan.getLoanTransactions()).thenReturn(List.of());
+        when(loan.getRepaymentScheduleInstallments()).thenReturn(List.of());
+        when(disbursementDetail.actualDisbursementDate()).thenReturn(trancheDate);
+        when(disbursementDetail.getPrincipal()).thenReturn(new BigDecimal("1000"));
+
+        service.updateLoanToLastDisbursalState(loan, disbursementDetail);
+
+        verify(unpaidBeforeTranche, never()).setActive(false);
+        verify(paidOnOrAfterTranche, never()).setActive(false);
+        verify(unpaidOnOrAfterTranche).setActive(false);
+    }
+
+    private static LoanCharge overdueCharge(LocalDate dueDate, boolean paidOrPartiallyPaid) {
+        LoanCharge charge = mock(LoanCharge.class);
+        when(charge.isOverdueInstallmentCharge()).thenReturn(true);
+        when(charge.getDueLocalDate()).thenReturn(dueDate);
+        when(charge.isPaidOrPartiallyPaid(USD)).thenReturn(paidOrPartiallyPaid);
+        return charge;
     }
 
     private static Loan loanWithInstallment(LoanRepaymentScheduleInstallment installment) {

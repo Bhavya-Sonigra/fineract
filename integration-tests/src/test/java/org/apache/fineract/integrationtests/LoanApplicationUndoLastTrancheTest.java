@@ -40,11 +40,13 @@ import org.apache.fineract.client.models.PostLoansRequestChargeData;
 import org.apache.fineract.client.models.PostLoansRequestCollateralData;
 import org.apache.fineract.integrationtests.client.feign.FeignLoanTestBase;
 import org.apache.fineract.integrationtests.client.feign.helpers.FeignCollateralHelper;
+import org.apache.fineract.integrationtests.client.feign.modules.ChargeRequestBuilders;
 import org.apache.fineract.integrationtests.client.feign.modules.LoanRequestBuilders;
 import org.apache.fineract.integrationtests.client.feign.modules.LoanTestData;
 import org.apache.fineract.integrationtests.common.FineractFeignClientHelper;
 import org.apache.fineract.integrationtests.common.Utils;
 import org.apache.fineract.integrationtests.common.loans.LoanProductTestBuilder;
+import org.apache.fineract.portfolio.charge.domain.ChargeCalculationType;
 import org.apache.fineract.portfolio.loanaccount.domain.LoanStatus;
 import org.junit.jupiter.api.Test;
 
@@ -275,6 +277,36 @@ public class LoanApplicationUndoLastTrancheTest extends FeignLoanTestBase {
     }
 
     @Test
+    public void loanApplicationUndoLastTrancheKeepsPaidOverduePenaltiesFromEarlierInstallment() {
+        final Long[] loanIds = new Long[2];
+        runAt("01 January 2026", () -> {
+            final Long clientId = createClient("01 January 2026");
+            final Long penaltyId = chargesHelper.createCharge(ChargeRequestBuilders.loanOverdueFeePercentageOfAmountAndInterest(1.0)
+                    .chargeCalculationType(ChargeCalculationType.PERCENT_OF_AMOUNT_AND_INTEREST.getValue()).feeFrequency(0).feeInterval(1))
+                    .getResourceId();
+            final Long loanProductId = createLoanProduct(fourInstallmentsCumulativeWithInterestRecalculation().currencyCode("USD")
+                    .interestCalculationPeriodType(LoanTestData.InterestCalculationPeriodType.DAILY).multiDisburseLoan(true)
+                    .maxTrancheCount(3).outstandingLoanBalance(10000.0).disallowExpectedDisbursements(true)
+                    .charges(List.of(new LoanProductChargeData().id(penaltyId))));
+            loanIds[0] = createCumulativeLoanWithFirstTranche(clientId, loanProductId);
+            loanIds[1] = createCumulativeLoanWithFirstTranche(clientId, loanProductId);
+        });
+        runAt("10 February 2026", () -> schedulerHelper.executeAndAwaitJob("Apply penalty to overdue loans"));
+        runAt("15 February 2026", () -> disburseLoan(loanIds[1], LoanRequestBuilders.disburseLoan(1000.0, "15 February 2026")));
+        runAt("20 February 2026", () -> {
+            makeLoanRepayment(loanIds[0], LoanRequestBuilders.repayLoan(300.00, "20 February 2026"));
+            makeLoanRepayment(loanIds[1], LoanRequestBuilders.repayLoan(300.00, "20 February 2026"));
+
+            undoLastDisbursal(loanIds[1]);
+
+            final GetLoansLoanIdResponse controlLoan = getLoanDetails(loanIds[0]);
+            final GetLoansLoanIdResponse undoneLoan = getLoanDetails(loanIds[1]);
+            assertThat(controlLoan.getSummary().getPenaltyChargesPaid()).isPositive();
+            assertSameBalancesAndSchedule(controlLoan, undoneLoan);
+        });
+    }
+
+    @Test
     public void loanApplicationUndoLastTrancheReversesTheWaiverOfItsDownPaymentFee() {
         runAt("10 March 2023", () -> {
             final Long loanId = createLoanWithTwoTranchesAndDownPaymentFees();
@@ -388,6 +420,10 @@ public class LoanApplicationUndoLastTrancheTest extends FeignLoanTestBase {
         assertThat(actual.getSummary().getPrincipalPaid()).isEqualByComparingTo(expected.getSummary().getPrincipalPaid());
         assertThat(actual.getSummary().getInterestPaid()).isEqualByComparingTo(expected.getSummary().getInterestPaid());
         assertThat(actual.getSummary().getInterestCharged()).isEqualByComparingTo(expected.getSummary().getInterestCharged());
+        assertThat(actual.getSummary().getPenaltyChargesCharged()).isEqualByComparingTo(expected.getSummary().getPenaltyChargesCharged());
+        assertThat(actual.getSummary().getPenaltyChargesPaid()).isEqualByComparingTo(expected.getSummary().getPenaltyChargesPaid());
+        assertThat(actual.getSummary().getPenaltyChargesOutstanding())
+                .isEqualByComparingTo(expected.getSummary().getPenaltyChargesOutstanding());
         assertThat(actual.getSummary().getTotalOutstanding()).isEqualByComparingTo(expected.getSummary().getTotalOutstanding());
 
         final List<GetLoansLoanIdRepaymentPeriod> expectedPeriods = installments(expected);
@@ -397,6 +433,8 @@ public class LoanApplicationUndoLastTrancheTest extends FeignLoanTestBase {
             assertEquals(expectedPeriods.get(i).getDueDate(), actualPeriods.get(i).getDueDate());
             assertThat(actualPeriods.get(i).getPrincipalDue()).isEqualByComparingTo(expectedPeriods.get(i).getPrincipalDue());
             assertThat(actualPeriods.get(i).getInterestDue()).isEqualByComparingTo(expectedPeriods.get(i).getInterestDue());
+            assertThat(actualPeriods.get(i).getPenaltyChargesDue()).isEqualByComparingTo(expectedPeriods.get(i).getPenaltyChargesDue());
+            assertThat(actualPeriods.get(i).getPenaltyChargesPaid()).isEqualByComparingTo(expectedPeriods.get(i).getPenaltyChargesPaid());
         }
     }
 

@@ -220,9 +220,12 @@ public class LoanBalanceService {
     }
 
     public void updateLoanToLastDisbursalState(final Loan loan, final LoanDisbursementDetails disbursementDetail) {
+        final LocalDate undoneTrancheDate = disbursementDetail.actualDisbursementDate();
         for (final LoanCharge charge : loan.getActiveCharges()) {
             if (charge.isOverdueInstallmentCharge()) {
-                charge.setActive(false);
+                if (shouldDeactivateOverdueChargeOnUndoLastTranche(loan, charge, undoneTrancheDate)) {
+                    charge.setActive(false);
+                }
             } else if (charge.isTrancheDisbursementChargeOf(disbursementDetail)) {
                 charge.resetToOriginal(loan.getCurrency());
             }
@@ -231,6 +234,15 @@ public class LoanBalanceService {
         disbursementDetail.updateActualDisbursementDate(null);
         disbursementDetail.reverse();
         updateLoanSummaryDerivedFields(loan);
+    }
+
+    private static boolean shouldDeactivateOverdueChargeOnUndoLastTranche(final Loan loan, final LoanCharge charge,
+            final LocalDate undoneTrancheDate) {
+        if (charge.isPaidOrPartiallyPaid(loan.getCurrency())) {
+            return false;
+        }
+        return undoneTrancheDate == null || charge.getDueLocalDate() == null
+                || !DateUtils.isBefore(charge.getDueLocalDate(), undoneTrancheDate);
     }
 
     public Money getReceivableInterest(final Loan loan, final LocalDate tillDate) {
